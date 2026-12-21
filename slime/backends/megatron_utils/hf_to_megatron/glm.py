@@ -6,6 +6,7 @@ import torch
 
 from .common import SafetensorReader, merge_gate_up, strip_mcore_wrappers
 from .qwen import _attention_tensor, _direct_tensor, _qwen_moe_layer_tensor
+from .qwen3_5 import _merge_qkv
 
 
 def glm4_hf_tensor(name: str, reader: SafetensorReader, config) -> torch.Tensor:
@@ -32,6 +33,9 @@ def glm4_hf_tensor(name: str, reader: SafetensorReader, config) -> torch.Tensor:
 
 
 def _glm4_moe_layer_tensor(rest: str, prefix: str, reader: SafetensorReader, config) -> torch.Tensor:
+    if rest == "self_attention.linear_qkv.weight" and getattr(config, "model_type", None) == "minicpm5_moe":
+        # MiniCPM5 and Qwen3.5 both interleave query and output gate per head.
+        return _merge_qkv(reader, f"{prefix}.self_attn", config, "weight")
     if (tensor := _attention_tensor(rest, prefix, reader, config)) is not None:
         return tensor
     if rest == "mlp.shared_experts.linear_fc1.weight":

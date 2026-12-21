@@ -15,6 +15,10 @@ def _normalize_glm5_next_gate(config_dict):
 
 def load_hf_config(path, **kwargs):
     config_dict, _ = PretrainedConfig.get_config_dict(path, **kwargs)
+    if config_dict.get("model_type") == "minicpm5_moe":
+        from sglang.srt.configs.minicpm5 import MiniCPM5Config
+
+        return MiniCPM5Config.from_dict(config_dict)
     if config_dict.get("model_type") == "glm5_next":
         # GLM5-next is supported by SGLang before its Transformers release.
         # Reuse its config schema for both actor and rollout.

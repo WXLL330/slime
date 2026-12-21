@@ -414,6 +414,26 @@ def test_minimax_and_mimo_keep_their_small_qwen_deltas():
 
 
 @pytest.mark.unit
+def test_minicpm5_gated_attention_layout_and_export():
+    config = types.SimpleNamespace(model_type="minicpm5_moe", num_attention_heads=4, num_key_value_heads=2, head_dim=2)
+    prefix = "model.layers.1.self_attn"
+    q = torch.arange(16 * 8).reshape(16, 8)
+    k = torch.full((4, 8), -1)
+    v = torch.full((4, 8), -2)
+    tensors = {f"{prefix}.{key}_proj.weight": t for key, t in zip("qkv", (q, k, v), strict=True)}
+    name = "module.module.decoder.layers.1.self_attention.linear_qkv.weight"
+    packed = _LOADERS[config.model_type](name, Reader(**tensors), config)
+    # In each KV group MCore stores all queries, all gates, then K and V.
+    for group in range(2):
+        start = 8 * group
+        qg = q[start : start + 8]
+        expected = torch.cat([qg[:2], qg[4:6], qg[2:4], qg[6:], k[:2], v[:2]])
+        torch.testing.assert_close(packed.chunk(2)[group], expected)
+    exported = dict(_convert_to_hf_core(_EXPORT_ARGS, "MiniCPM5Config", name, packed))
+    torch.testing.assert_close(exported, tensors)
+
+
+@pytest.mark.unit
 def test_loader_scope_stays_explicit():
     assert set(_LOADERS) == {
         "deepseek_v3",
@@ -426,6 +446,7 @@ def test_loader_scope_stays_explicit():
         "kimi_k2",
         "llama",
         "mimo",
+        "minicpm5_moe",
         "minimax_m2",
         "qwen2",
         "qwen2_moe",

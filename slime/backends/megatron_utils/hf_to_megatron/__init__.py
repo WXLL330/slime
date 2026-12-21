@@ -21,6 +21,7 @@ _LOADERS = {
     "kimi_k2": deepseek_hf_tensor,
     "llama": qwen_hf_tensor,
     "mimo": mimo_hf_tensor,
+    "minicpm5_moe": glm4_moe_hf_tensor,
     "minimax_m2": minimax_m2_hf_tensor,
     "qwen2": qwen_hf_tensor,
     "qwen2_moe": qwen_moe_hf_tensor,
