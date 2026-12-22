@@ -3,7 +3,7 @@ import re
 import torch
 
 
-def convert_glm4moe_to_hf(args, name, param):
+def convert_glm4moe_to_hf(args, name, param, *, gated=False):
     if name == "module.module.embedding.word_embeddings.weight":
         return [("model.embed_tokens.weight", param)]
     if name == "module.module.output_layer.weight":
@@ -65,7 +65,10 @@ def convert_glm4moe_to_hf(args, name, param):
         elif rest == "self_attention.linear_qkv.weight":
 
             param = param.view(args.num_query_groups, -1, head_dim, args.hidden_size)
-            q_param, k_param, v_param = torch.split(param, split_size_or_sections=[value_num_per_group, 1, 1], dim=1)
+            q_size = value_num_per_group * (2 if gated else 1)
+            q_param, k_param, v_param = param.split([q_size, 1, 1], dim=1)
+            if gated:
+                q_param = q_param.unflatten(1, (2, value_num_per_group)).transpose(1, 2)
             q_param = q_param.reshape(-1, args.hidden_size)
             k_param = k_param.reshape(-1, args.hidden_size)
             v_param = v_param.reshape(-1, args.hidden_size)
