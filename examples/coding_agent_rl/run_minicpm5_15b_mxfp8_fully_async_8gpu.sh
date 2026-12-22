@@ -39,7 +39,9 @@ kept = [line for line in lines if line and not json.loads(line)["metadata"]["ins
 Path(os.environ["PROMPT_DATA"]).write_text("\n".join(kept) + "\n")
 print(f"Training tasks: {len(kept)} of {len(lines)} after excluding 000818")
 PY
+# Ray allocates half this budget to the manager. Allow its 30s drain plus sandbox cleanup.
 bash "$here/run_minicpm5_15b_fully_async_8gpu.sh" \
+    --rollout-cleanup-timeout 120 \
     --bf16 --transformer-impl transformer_engine --fp8-format e4m3 --fp8-recipe mxfp8 \
     --custom-config-path "$here/configs/minicpm5_15b_mxfp8.yaml" \
     --sglang-fp8-gemm-backend flashinfer_cutlass "$@"
