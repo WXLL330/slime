@@ -442,6 +442,10 @@ def test_generate_aborts_on_empty_trajectory():
         assert len(samples) == 1
         assert samples[0].status == Sample.Status.ABORTED
         assert samples[0].metadata.get("abort_reason") == "adapter_session_empty"
+        assert samples[0].loss_mask == [0]
+        assert samples[0].rollout_top_p_token_ids == []
+        assert samples[0].rollout_top_p_token_offsets == [0, 0]
+        assert samples[0].rollout_top_p_log_probs == []
 
     with pytest.MonkeyPatch.context() as mp:
         asyncio.run(run_case(mp))
@@ -561,6 +565,180 @@ def test_one_worker_switches_from_codex_to_claude_without_mutating_global_config
         assert gen.AGENT_NAME == default
 
     asyncio.run(run())
+
+
+def test_e2b_prepull_shared_and_cancel_safe(monkeypatch):
+    from aiohttp.test_utils import TestServer
+
+    async def run_case():
+        statuses = ["accepted", "running", "unknown", "succeeded"]
+        started = asyncio.Event()
+        calls = []
+
+        async def post(request):
+            assert request.headers["X-API-Key"] == "test"
+            assert await request.json() == {"images": ["fake-image"]}
+            started.set()
+            calls.append(statuses.pop(0))
+            return aiohttp.web.json_response({"images": [{"image": "fake-image", "status": calls[-1]}]})
+
+        app = aiohttp.web.Application()
+        app.router.add_post("/prepull", post)
+        monkeypatch.setenv("SWE_SANDBOX_PROVIDER", "e2b")
+        monkeypatch.setenv("SWE_E2B_PREPULL_TIMEOUT_SEC", "10")
+        monkeypatch.setenv("E2B_API_KEY", "test")
+        async with TestServer(app) as server:
+            monkeypatch.setenv("E2B_API_URL", str(server.make_url("/")))
+            monkeypatch.setattr(asyncio, "sleep", _fast_sleep)
+            first, second = [asyncio.create_task(gen.prepull_image("fake-image")) for _ in range(2)]
+            await asyncio.wait_for(started.wait(), 2)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            await second
+            assert calls == ["accepted", "running", "unknown", "succeeded"]
+
+    asyncio.run(run_case())
+
+
+@pytest.mark.parametrize("status,reason", [("failed", "sandbox_prepull_failed"), ("unknown", "sandbox_prepull_timeout")])
+def test_prepull_error_prevents_create(monkeypatch, status, reason):
+    from aiohttp.test_utils import TestServer
+
+    async def run_case():
+        async def post(request):
+            return aiohttp.web.json_response({"images": [{"image": "fake-image", "status": status}]})
+
+        app = aiohttp.web.Application()
+        app.router.add_post("/prepull", post)
+        _patch_generate(monkeypatch, FakeTokenizer(), lambda _: pytest.fail("unexpected sandbox creation"))
+        monkeypatch.setattr(asyncio, "sleep", _REAL_SLEEP)
+        monkeypatch.setenv("SWE_SANDBOX_PROVIDER", "e2b")
+        monkeypatch.setenv("SWE_E2B_PREPULL_TIMEOUT_SEC", "1")
+        monkeypatch.setenv("E2B_API_KEY", "test")
+        async with TestServer(app) as server:
+            monkeypatch.setenv("E2B_API_URL", str(server.make_url("/")))
+            (sample,) = await gen.generate(_args(), _base_sample(), sampling_params={})
+        assert sample.status == Sample.Status.ABORTED
+        assert sample.metadata["abort_reason"] == reason
+        assert sample.remove_sample
+
+    asyncio.run(run_case())
+
+
+def _e2b_source_args(monkeypatch, tmp_path, count, shuffle):
+    from slime.data import data_source
+
+    prompts = tmp_path / "tasks.jsonl"
+    prompts.write_text("".join(json.dumps({"prompt": "fix", "metadata": {"image": str(i)}}) + "\n" for i in range(count)))
+    args = SimpleNamespace(
+        prompt_data=str(prompts), hf_checkpoint="unused", dump_details=None, rollout_max_prompt_len=None,
+        input_key="prompt", multimodal_keys=None, label_key=None, metadata_key="metadata", tool_key=None,
+        apply_chat_template=False, apply_chat_template_kwargs={}, rollout_seed=42, rollout_shuffle=shuffle,
+        buffer_filter_path=None, n_samples_per_prompt=2, num_rollout=3, rollout_batch_size=2, over_sampling_batch_size=2,
+    )
+    monkeypatch.setattr(data_source, "load_tokenizer", lambda *a, **kw: None)
+    monkeypatch.setattr(data_source, "load_processor", lambda *a, **kw: None)
+    monkeypatch.setenv("SWE_SANDBOX_PROVIDER", "e2b")
+    monkeypatch.setenv("SWE_E2B_PREPULL_TIMEOUT_SEC", "10")
+    monkeypatch.setenv("E2B_API_KEY", "test")
+
+    return args
+
+
+@pytest.mark.parametrize("shuffle", [False, True])
+def test_e2b_prepares_first_and_next_batch_without_consuming_prompts(monkeypatch, tmp_path, shuffle):
+    from aiohttp.test_utils import TestServer
+
+    from examples.coding_agent_rl.e2b_data_source import E2BDataSource
+    from slime.data import data_source
+
+    args = _e2b_source_args(monkeypatch, tmp_path, 5, shuffle)
+
+    async def run_case():
+        calls = []
+
+        async def post(request):
+            (image,) = (await request.json())["images"]
+            calls.append(image)
+            return aiohttp.web.json_response({"images": [{"image": image, "status": "succeeded"}]})
+
+        app = aiohttp.web.Application()
+        app.router.add_post("/prepull", post)
+        async with TestServer(app) as server:
+            monkeypatch.setenv("E2B_API_URL", str(server.make_url("/")))
+            reference = data_source.RolloutDataSourceWithBuffer(args)
+            source = E2BDataSource(args)
+            try:
+                for _ in range(args.num_rollout):
+                    expected = reference.get_samples(2)
+                    images = [group[0].metadata["image"] for group in expected]
+                    # Both images are already scheduled before this batch is requested.
+                    await asyncio.gather(*(asyncio.wrap_future(source.pending[image]) for image in images))
+                    assert set(images) <= set(calls)
+                    groups = source.get_samples(2)
+                    assert groups == expected
+                    assert source.state_dict() == reference.state_dict()
+                    await asyncio.gather(*(gen.prepull_image(s.metadata["image"]) for g in groups for s in g))
+                assert set(source.pending) == set(images)
+                # The sixth prompt repeats an image still in the lookahead window.
+                assert sorted(calls) == ["0", "1", "2", "3", "4"]
+            finally:
+                source.close()
+
+    asyncio.run(run_case())
+
+
+def test_fully_async_admission_keeps_previous_group_prepull(monkeypatch, tmp_path):
+    from examples.coding_agent_rl.e2b_data_source import E2BDataSource
+
+    async def run_case():
+        args = _e2b_source_args(monkeypatch, tmp_path, 8, False)
+        args.rollout_batch_size = args.over_sampling_batch_size = 4
+        poll = AsyncMock()
+        monkeypatch.setattr("examples.coding_agent_rl.sandbox._poll_image", poll)
+        # Hold the HTTP work on this loop until all groups have been admitted.
+        monkeypatch.setattr(
+            "examples.coding_agent_rl.e2b_data_source.get_async_loop",
+            lambda: SimpleNamespace(loop=asyncio.get_running_loop()),
+        )
+        source = E2BDataSource(args)
+        try:
+            tasks = []
+            for _ in range(4):
+                (group,) = source.get_samples(1)
+                tasks.append(asyncio.create_task(gen.prepull_image(group[0].metadata["image"])))
+            await asyncio.gather(*tasks)
+            assert sorted(call.args[0] for call in poll.await_args_list) == list("01234567")
+        finally:
+            source.close()
+
+    asyncio.run(run_case())
+
+
+def test_single_epoch_drains_only_retries_after_last_prompt(monkeypatch, tmp_path):
+    from examples.coding_agent_rl.e2b_data_source import E2BDataSource
+
+    args = _e2b_source_args(monkeypatch, tmp_path, 8, True)
+    args.num_rollout = None
+    args.num_epoch = 1
+    args.n_samples_per_prompt = 8
+    args.rollout_batch_size = args.over_sampling_batch_size = 4
+    monkeypatch.setenv("SWE_E2B_PREPULL_TIMEOUT_SEC", "0")
+    source = E2BDataSource(args)
+    try:
+        groups = [source.get_samples(1)[0] for _ in range(8)]
+        assert sorted(group[0].metadata["image"] for group in groups) == list("01234567")
+        assert not source.get_samples(1)
+        retry = groups[0]
+        retry[0] = [retry[0]]
+        source.add_samples([retry])
+        assert source.get_samples(1) == [retry]
+        assert not source.get_samples(1)
+        assert source.sample_index == 64
+        assert source.epoch_id == 0
+    finally:
+        source.close()
 
 
 if __name__ == "__main__":

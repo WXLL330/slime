@@ -324,6 +324,25 @@ def test_ensure_agent_user_provisions_user_and_git_safe_dir():
     asyncio.run(run_case())
 
 
+def test_mimo_ownership_skips_bundled_environment(tmp_path):
+    sb = FakeSandbox()
+    asyncio.run(sandbox_mod.ensure_agent_user(sb, "/testbed"))
+    command = next(c for c, _ in sb.exec_log if "useradd" in c)
+    repo = tmp_path / "testbed"
+    for name in (".build_env/.venv/lib/torch", ".git/index", "dir with spaces/main.py"):
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    # Exercise the real find expression without provisioning a user.
+    find = command.split(" && find ", 1)[1].split(" && ", 1)[0]
+    find = find.replace("/testbed", str(repo)).replace("-exec chown -h agent:agent {} +", "-print")
+    paths = subprocess.check_output(["bash", "-c", "find " + find], text=True).splitlines()
+    assert str(repo) in paths
+    assert str(repo / ".git/index") in paths
+    assert str(repo / "dir with spaces/main.py") in paths
+    assert not any(".build_env" in path for path in paths)
+
+
 @pytest.mark.parametrize("emulates_root", [False, True])
 def test_agent_user_ownership_is_required_only_for_real_users(tmp_path, emulates_root):
     bin_dir = tmp_path / "bin"

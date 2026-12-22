@@ -42,7 +42,7 @@ from slime.utils.processing_utils import load_tokenizer
 from slime.utils.types import Sample
 
 from . import swe
-from .sandbox import create_sandbox
+from .sandbox import create_sandbox, prepull_image
 
 logger = logging.getLogger(__name__)
 logging.getLogger("e2b").setLevel(logging.WARNING)
@@ -266,6 +266,16 @@ async def _generate(args, base_sample: Sample, sampling_params: dict[str, Any], 
     if reason:
         return _abort_result(base_sample, f"unevaluatable:{reason}", instance_id)
 
+    try:
+        with trace_span(base_sample, "sandbox_prepull", record_error=False):
+            await prepull_image(md["image"])
+    except asyncio.TimeoutError:
+        logger.warning("E2B pre-pull timed out for %s", instance_id)
+        return _abort_result(base_sample, "sandbox_prepull_timeout", instance_id)
+    except Exception as exc:
+        logger.warning("E2B pre-pull failed for %s: %s", instance_id, exc)
+        return _abort_result(base_sample, "sandbox_prepull_failed", instance_id)
+
     session_id = base_sample.session_id = _session_id(base_sample, instance_id)
     adapter.open_session(
         session_id,
@@ -451,6 +461,10 @@ def _abort_result(sample: Sample, reason: str, instance_id: str) -> list[Sample]
     sample.response_length = 1
     sample.loss_mask = [0]
     sample.rollout_log_probs = [0.0]
+    # The masked placeholder still needs one empty row for top-p replay.
+    sample.rollout_top_p_token_ids = []
+    sample.rollout_top_p_token_offsets = [0, 0]
+    sample.rollout_top_p_log_probs = []
     sample.reward = 0.0
     sample.remove_sample = True
     sample.status = Sample.Status.ABORTED

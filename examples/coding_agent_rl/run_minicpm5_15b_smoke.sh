@@ -11,12 +11,14 @@ if [[ -n ${REPLAY:-} ]]; then
 else
     : "${E2B_API_URL:?}" "${E2B_SANDBOX_URL:?}" "${E2B_API_KEY:?}" "${SLIME_AGENT_CC_NATIVE_TARBALL:?}"
     export SWE_SANDBOX_PROVIDER=e2b SWE_AGENT=claude_code SWE_BOOT_CONCURRENCY=1
+    export SWE_E2B_PREPULL_TIMEOUT_SEC=${SWE_E2B_PREPULL_TIMEOUT_SEC:-900}
     export SLIME_AGENT_SANDBOX_IMAGE_METADATA_KEY=df-sandbox/image SLIME_AGENT_E2B_SANDBOX_SIZE=2
     export ADAPTER_PUBLIC_HOST=${ADAPTER_PUBLIC_HOST:-$(hostname -I | awk '{print $1}')} ADAPTER_PORT=0
     export SWE_AGENT_TIME_BUDGET_SEC=240 SWE_EVAL_TIMEOUT_SEC=180
     export SLIME_AGENT_CC_EXTRA_ARGS='--tools Bash,Read,Edit,Write,Glob,Grep --disable-slash-commands'
     export SLIME_AGENT_CC_EXTRA_ENVS='{"CLAUDE_CODE_MAX_CONTEXT_TOKENS":"32768","CLAUDE_CODE_MAX_OUTPUT_TOKENS":"8192"}'
     ROLLOUT_ARGS=(--custom-generate-function-path examples.coding_agent_rl.generate.generate
+        --data-source-path examples.coding_agent_rl.e2b_data_source.E2BDataSource
         --apply-chat-template-kwargs '{"enable_thinking":false}')
 fi
 

@@ -410,7 +410,15 @@ async def ensure_agent_user(sb: Sandbox, workdir: str) -> None:
     """Provision the agent account, filesystem access, and Git configuration."""
     command = "id agent >/dev/null 2>&1 || useradd -m -s /bin/bash agent"
     if not getattr(sb, "emulates_root", False):
-        command += f" && chown -R agent:agent /home/agent {shlex.quote(workdir)}"
+        # MiMo ships a multi-GB virtualenv here. Changing its ownership
+        # copies every dependency into the writable overlay on each boot.
+        if workdir == "/testbed":
+            command += (
+                " && chown -R agent:agent /home/agent"
+                " && find /testbed -path /testbed/.build_env -prune -o -exec chown -h agent:agent {} +"
+            )
+        else:
+            command += f" && chown -R agent:agent /home/agent {shlex.quote(workdir)}"
     command += " && git config --system --add safe.directory '*' && id agent"
     await sb.exec(
         command,

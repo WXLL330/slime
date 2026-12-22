@@ -26,6 +26,7 @@ from aiohttp import web
 from slime.agent.adapters.common import (
     BaseAdapter,
     Reply,
+    Session,
     flatten_content,
     manager_finish_reason,
     sid_from_bearer,
@@ -52,8 +53,28 @@ class AnthropicAdapter(BaseAdapter):
     def _session_id(self, request: web.Request, body: dict) -> str:
         return _request_session_id(request)
 
-    def _preprocess_body(self, body: dict) -> None:
+    def _preprocess_body(self, body: dict, session: Session) -> None:
         _fold_mid_list_system_into_user(body)
+        # Claude Code echoes normalized tool inputs. Restore only known rewrites
+        # of a call we issued in this session, before both rendering and tree matching.
+        for message in body.get("messages") or []:
+            if message.get("role") != "assistant" or not isinstance(message.get("content"), list):
+                continue
+            for block in message["content"]:
+                if not isinstance(block, dict) or block.get("type") != "tool_use":
+                    continue
+                saved = session.tool_inputs.get(block.get("id"))
+                if not saved or saved[0] != block.get("name"):
+                    continue
+                name, original = saved
+                echoed = block.get("input")
+                if echoed == original:
+                    continue
+                if name == "Edit" and "replace_all" not in original and echoed == {**original, "replace_all": False}:
+                    block["input"] = original
+                elif name == "Bash" and isinstance(command := original.get("command"), str):
+                    if echoed == {**original, "command": command.removeprefix("cd /testbed && ")}:
+                        block["input"] = original
 
     def _translate(self, body: dict) -> tuple[list[dict], list[dict] | None]:
         translated = _translate_messages(body.get("messages") or [], body.get("system"))
@@ -70,6 +91,10 @@ class AnthropicAdapter(BaseAdapter):
 
     async def _respond(self, request, body, reply, in_tok, out_tok, stream) -> web.StreamResponse:
         blocks, stop_reason = reply.wire
+        session = self.store[_request_session_id(request)]
+        for block in blocks:
+            if block["type"] == "tool_use" and block["name"] in {"Bash", "Edit"}:
+                session.tool_inputs[block["id"]] = (block["name"], block["input"])
         if stream:
             return await _render_stream(request, blocks, stop_reason, in_tok, out_tok)
         return web.json_response(_render_response(body, blocks, stop_reason, in_tok, out_tok))

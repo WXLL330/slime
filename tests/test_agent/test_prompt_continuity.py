@@ -204,7 +204,34 @@ def test_responses_http_roundtrip_trains_original_thinking_and_tools_in_one_samp
     asyncio.run(run())
 
 
-def test_anthropic_http_roundtrip_merges_thinking_and_tool_results(tokenizer, scripted_model_parser):
+@pytest.mark.parametrize(
+    "name,original,echoed,expected",
+    [
+        ("Bash", {"command": "cd /testbed && pwd"}, {"command": "pwd"}, True),
+        ("Bash", {"command": "cd /testbed && pwd"}, {"command": "ls"}, False),
+        ("Edit", {"file_path": "a"}, {"file_path": "a", "replace_all": False}, True),
+        ("Edit", {"file_path": "a"}, {"file_path": "a", "replace_all": True}, False),
+    ],
+)
+def test_claude_tool_echo_requires_known_rewrite_and_session_id(name, original, echoed, expected):
+    session = Session(tool_inputs={"known": (name, original)})
+    blocks = [{"type": "tool_use", "id": key, "name": name, "input": echoed} for key in ("known", "other")]
+    body = {"messages": [{"role": "assistant", "content": blocks}]}
+    AnthropicAdapter(tokenizer=None, sglang_url="http://localhost")._preprocess_body(body, session)
+    assert blocks[0]["input"] == (original if expected else echoed)
+    assert blocks[1]["input"] == echoed
+
+
+@pytest.mark.parametrize("added_boundary_only", [False, True])
+def test_anthropic_http_roundtrip_merges_thinking_and_tool_results(tokenizer, scripted_model_parser, added_boundary_only):
+    if added_boundary_only:
+        # MiniCPM5 marks im_end special in tokenizer.json but omits it from all_special_ids.
+        template = tokenizer.chat_template
+        tokenizer = PreTrainedTokenizerFast(tokenizer_object=tokenizer.backend_tokenizer, eos_token="</s>")
+        tokenizer.chat_template = template
+        boundary = tokenizer.convert_tokens_to_ids("<|im_end|>")
+        assert tokenizer.added_tokens_decoder[boundary].special and boundary not in tokenizer.all_special_ids
+
     async def run():
         outputs = [
             tokenizer.encode(text, add_special_tokens=False)

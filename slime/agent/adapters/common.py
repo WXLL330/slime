@@ -54,6 +54,7 @@ class Session:
     max_context_tokens: int = 0
     apply_chat_template_kwargs: dict = dataclasses.field(default_factory=dict)
     prompt_prefixes: list[PromptPrefix] = dataclasses.field(default_factory=list)
+    tool_inputs: dict[str, tuple[str, dict]] = dataclasses.field(default_factory=dict)
     trace: TraceHandle | None = None
 
 
@@ -102,6 +103,8 @@ def _session_prompt_ids(messages, tokenizer, *, tools, session: Session) -> list
     kwargs = session.apply_chat_template_kwargs
     rendered = _render_token_ids(messages, tokenizer, tools=tools, apply_chat_template_kwargs=kwargs)
     special_ids = set(getattr(tokenizer, "all_special_ids", ()))
+    # MiniCPM5 declares <|im_end|> special only in the tokenizer's added-token table.
+    special_ids.update(i for i, token in getattr(tokenizer, "added_tokens_decoder", {}).items() if token.special)
     for prefix in sorted(session.prompt_prefixes, key=lambda p: len(p.messages), reverse=True):
         turn = prefix.turn
         depth = len(prefix.messages)
@@ -248,8 +251,8 @@ class BaseAdapter:
     def _session_id(self, request: web.Request, body: dict) -> str:
         raise NotImplementedError
 
-    def _preprocess_body(self, body: dict) -> None:
-        """Mutate the parsed body in place before sid resolution (default no-op)."""
+    def _preprocess_body(self, body: dict, session: Session) -> None:
+        """Normalize the wire history before translation (default no-op)."""
 
     def _translate(self, body: dict) -> tuple[list[dict], list[dict] | None]:
         """Return (chat_messages, tools_schema) from the wire body."""
@@ -392,7 +395,6 @@ class BaseAdapter:
         shared across protocols.
         """
         body = await request.json()
-        self._preprocess_body(body)
         sid = self._session_id(request, body)
         if sid in self.closed:  # session drained; refuse stragglers
             self.logger.debug("[%s] sid=%s request after session closed", self.log_prefix, sid)
@@ -403,6 +405,7 @@ class BaseAdapter:
 
         tok = self.tokenizer
         s = self.store.setdefault(sid, Session())
+        self._preprocess_body(body, s)
         task = asyncio.current_task()
         self.inflight.setdefault(sid, set()).add(task)
         t0 = time.monotonic()
