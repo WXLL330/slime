@@ -1,0 +1,17 @@
+--- a/python/sglang/srt/managers/tokenizer_control_mixin.py
++++ b/python/sglang/srt/managers/tokenizer_control_mixin.py
+@@ -760,5 +760,12 @@
+     ) -> Tuple[bool, str]:
+         self.auto_create_handle_loop()
+-        async with self.model_update_lock.writer_lock:
+-            results = await self.post_process_weights_communicator(obj)
++        # Like distributed weight loading, an in-place pause retains readers
++        # until continue_generation. Serialize against resume instead.
++        async with self.is_pause_cond:
++            is_paused = self.is_pause
++            if is_paused:
++                results = await self.post_process_weights_communicator(obj)
++        if not is_paused:
++            async with self.model_update_lock.writer_lock:
++                results = await self.post_process_weights_communicator(obj)
+         return FanOutCommunicator.merge_results(results)

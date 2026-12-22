@@ -123,6 +123,40 @@ def test_mxfp8_sync_matches_checkpoint_layout(mxfp8_modules, megatron_name, shap
 
 
 @pytest.mark.unit
+def test_minicpm5_mxfp8_gated_qkv_and_moe(mxfp8_modules):
+    convert, converter = mxfp8_modules
+    prefix = "module.module.decoder.layers.1."
+    cases = {
+        "self_attention.linear_qkv.weight": (192, 64),
+        "mlp.experts.linear_fc1.weight159": (128, 64),
+        "mlp.shared_experts.linear_fc2.weight": (64, 64),
+        "mlp.router.weight": (160, 64),
+        "mlp.router.expert_bias": (160,),
+    }
+    for name, shape in cases.items():
+        weight = torch.arange(shape[0], dtype=torch.float32)
+        if len(shape) == 2:
+            weight = weight[:, None].expand(shape)
+        exported = dict(convert(ARGS, "MiniCPM5Config", prefix + name, weight, QUANT_CONFIG))
+        for key, value in exported.items():
+            if key.endswith(".weight_scale_inv"):
+                continue
+            if "router" in name:
+                assert not converter.should_quantize(key, "mxfp8")
+                assert value is weight
+                continue
+            assert converter.should_quantize(key, "mxfp8")
+            assert value.dtype == torch.float8_e4m3fn
+            scale = exported[key.removesuffix(".weight") + ".weight_scale_inv"]
+            assert scale.shape == (value.size(0), value.size(1) // 32)
+        if name.startswith("self_attention"):
+            q = exported["model.layers.1.self_attn.q_proj.weight"]
+            # Two KV groups, each exported as Q0,G0,Q1,G1.
+            rows = torch.tensor([0, 32, 16, 48, 96, 128, 112, 144])
+            torch.testing.assert_close(q[::16, 0].float(), rows.float().to(q.dtype).float())
+
+
+@pytest.mark.unit
 def test_split_fused_experts_keeps_gate_first(mxfp8_modules):
     _, converter = mxfp8_modules
     num_experts, inter, hidden = 3, 4, 8

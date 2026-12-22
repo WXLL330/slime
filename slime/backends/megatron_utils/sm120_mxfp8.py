@@ -12,6 +12,8 @@ copies turns every NN/NT GEMM into a TN GEMM with bit-identical operands.
 modules; importing this file has no side effects.
 """
 
+import os
+
 import torch
 import transformer_engine.pytorch.cpp_extensions.gemm as te_gemm
 import transformer_engine.pytorch.module.grouped_linear as te_grouped_linear
@@ -180,9 +182,28 @@ def _is_mxfp8_pair(A, B) -> bool:
     return isinstance(A, MXFP8TensorStorage) and isinstance(B, MXFP8TensorStorage)
 
 
+_audit = os.environ.get("SLIME_MXFP8_AUDIT")
+
+
+def _record_gemm(kind, a, b, layout):
+    from examples.coding_agent_rl.mxfp8_audit import record
+
+    if not _is_mxfp8_pair(a, b):
+        raise RuntimeError(f"Expected MXFP8 operands for {kind}: {type(a)}, {type(b)}")
+    record(
+        f"{kind}/{a._fp8_dtype}/{b._fp8_dtype}",
+        a._rowwise_data,
+        b._rowwise_data,
+        a._rowwise_scale_inv,
+        b._rowwise_scale_inv,
+        layout=layout,
+    )
+
+
 def general_gemm(A, B, *args, layout: str = "TN", **kwargs):
     # TE layouts name (transa, transb); TN is the only MXFP8 layout cuBLASLt supports on SM120.
     # A needs a transpose when it is not transposed, B when it is.
+    original_layout = layout
     if layout != "TN" and _is_mxfp8_pair(A, B):
         transpose_a, transpose_b = layout[0] == "N", layout[1] == "T"
         operands = ([A] if transpose_a else []) + ([B] if transpose_b else [])
@@ -192,18 +213,25 @@ def general_gemm(A, B, *args, layout: str = "TN", **kwargs):
         if transpose_b:
             B = next(transposed)
         layout = "TN"
-    return _original_general_gemm(A, B, *args, layout=layout, **kwargs)
+    output = _original_general_gemm(A, B, *args, layout=layout, **kwargs)
+    if _audit and _is_mxfp8_pair(A, B):
+        _record_gemm("train.dense", A, B, original_layout)
+    return output
 
 
 def general_grouped_gemm(A, B, out, *args, layout: str = "TN", **kwargs):
     # One transpose launch for all experts, not one per expert.
+    original_layout = layout
     if layout != "TN" and A and all(_is_mxfp8_pair(a, b) for a, b in zip(A, B, strict=True)):
         if layout[0] == "N":
             A = transpose_columnwise_to_rowwise_batch(A)
         if layout[1] == "T":
             B = transpose_columnwise_to_rowwise_batch(B)
         layout = "TN"
-    return _original_general_grouped_gemm(A, B, out, *args, layout=layout, **kwargs)
+    output = _original_general_grouped_gemm(A, B, out, *args, layout=layout, **kwargs)
+    if _audit and A:
+        _record_gemm("train.grouped", A[0], B[0], original_layout)
+    return output
 
 
 def apply_sm120_mxfp8_patch() -> None:

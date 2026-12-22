@@ -1,0 +1,32 @@
+--- a/python/sglang/srt/layers/quantization/fp8_utils.py
++++ b/python/sglang/srt/layers/quantization/fp8_utils.py
+@@ -413,7 +413,7 @@
+         use_8x4_sf_layout: bool = False,
+         backend: str = "auto",
+     ) -> torch.Tensor:
+-        return _raw_flashinfer_mm_mxfp8(
++        result = _raw_flashinfer_mm_mxfp8(
+             q_input,
+             weight_t,
+             x_scale_u8,
+@@ -422,6 +422,10 @@
+             use_8x4_sf_layout=use_8x4_sf_layout,
+             backend=backend,
+         )
++        from examples.coding_agent_rl.mxfp8_audit import record
++
++        record("rollout." + backend, q_input, weight_t, x_scale_u8, weight_scale_t)
++        return result
+
+
+ if is_sm90_supported() and is_flashinfer_available():
+--- a/python/sglang/srt/layers/moe/moe_runner/triton_utils/mxfp8_moe_amd_gfx95.py
++++ b/python/sglang/srt/layers/moe/moe_runner/triton_utils/mxfp8_moe_amd_gfx95.py
+@@ -184,4 +184,7 @@
+         BLOCK_K=BLOCK_K,
+         num_warps=num_warps,
+     )
++    from examples.coding_agent_rl.mxfp8_audit import record
++
++    record("rollout.triton_moe", a_q, w, a_scale, w_scale, top_k=top_k)
+     return out

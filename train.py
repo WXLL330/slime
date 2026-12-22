@@ -1,4 +1,5 @@
 import logging
+import time
 
 import ray
 
@@ -48,8 +49,10 @@ def train(args, pgs, rollout_manager, num_rollout_per_epoch, restore_plan):
         if args.eval_interval is not None and rollout_id == 0 and not args.skip_eval_before_train:
             ray.get(rollout_manager.eval.remote(rollout_id))
 
+        started = time.perf_counter()
         rollout_data_ref = ray.get(rollout_manager.generate.remote(rollout_id))
 
+        generated = time.perf_counter()
         if args.offload_rollout:
             ray.get(rollout_manager.offload.remote())
 
@@ -66,6 +69,7 @@ def train(args, pgs, rollout_manager, num_rollout_per_epoch, restore_plan):
         else:
             ray.get(actor_model.async_train(rollout_id, rollout_data_ref))
 
+        trained = time.perf_counter()
         # Runtime completion releases queue capacity, without claiming that the
         # model/optimizer or this data progress have a durable joint checkpoint.
         ray.get(rollout_manager.training_completed.remote(rollout_id))
@@ -86,7 +90,9 @@ def train(args, pgs, rollout_manager, num_rollout_per_epoch, restore_plan):
         if args.offload_rollout and not release_train:
             ray.get(rollout_manager.onload_weights.remote())
         was_paused = ray.get(rollout_manager.pause_rollout_admission.remote())
+        sync_start = time.perf_counter()
         actor_model.update_weights()
+        synced = time.perf_counter()
         # Final evaluation uses the synchronized engines directly. Keep training
         # producers paused when no later rollout will consume their new work.
         if rollout_id + 1 < args.num_rollout:
@@ -95,6 +101,12 @@ def train(args, pgs, rollout_manager, num_rollout_per_epoch, restore_plan):
         if args.offload_rollout:
             ray.get(rollout_manager.onload_kv.remote())
 
+        finished = time.perf_counter()
+        logging.getLogger(__name__).info(
+            "step=%d rollout_wait=%.3f training=%.3f bookkeeping=%.3f weight_sync=%.3f resume=%.3f total=%.3f",
+            rollout_id, generated - started, trained - generated, sync_start - trained,
+            synced - sync_start, finished - synced, finished - started,
+        )
         if should_run_periodic_action(rollout_id, args.eval_interval, num_rollout_per_epoch):
             ray.get(rollout_manager.eval.remote(rollout_id))
 

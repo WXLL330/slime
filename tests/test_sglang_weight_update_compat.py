@@ -1,5 +1,6 @@
 """Legacy bucket updates and explicit SGLang sessions must both remain usable."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -9,7 +10,7 @@ import torch
 NUM_GPUS = 0
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def requires_weight_update_sessions():
     from sglang.srt.managers import io_struct
 
@@ -18,7 +19,7 @@ def requires_weight_update_sessions():
 
 
 @pytest.fixture
-def manager(monkeypatch):
+def manager(monkeypatch, requires_weight_update_sessions):
     from sglang.srt.managers.scheduler_components import weight_updater
 
     monkeypatch.setattr(torch.distributed, "barrier", lambda **kwargs: None)
@@ -96,6 +97,37 @@ def test_bucket_updates_with_legacy_or_explicit_session(manager, transport, expl
         for runner in runners:
             runner.weight_updater.begin_weight_update.assert_not_called()
             runner.weight_updater.end_weight_update.assert_not_called()
+
+
+@pytest.mark.parametrize("paused", [True, False])
+def test_post_process_weights_with_inflight_reader(paused):
+    from sglang.srt.managers.io_struct import PostProcessWeightsReqInput
+    from sglang.srt.managers.tokenizer_control_mixin import TokenizerControlMixin
+
+    async def run():
+        writer = asyncio.Lock()
+        pause = asyncio.Condition()
+
+        async def process(request):
+            assert pause.locked() == paused
+            assert writer.locked()
+            return [SimpleNamespace(success=True, message="processed")]
+
+        manager = SimpleNamespace(
+            auto_create_handle_loop=Mock(),
+            is_pause=paused,
+            is_pause_cond=pause,
+            model_update_lock=SimpleNamespace(writer_lock=writer),
+            post_process_weights_communicator=process,
+        )
+        request = PostProcessWeightsReqInput(post_process_quantization=True)
+        async with writer:  # A generation request prevents acquiring the writer lock.
+            task = asyncio.create_task(TokenizerControlMixin.post_process_weights(manager, request))
+            await asyncio.sleep(0)
+            assert task.done() == paused
+        assert await task == (True, "processed")
+
+    asyncio.run(run())
 
 
 def test_legacy_post_process_covers_target_and_every_draft_runner(manager):
