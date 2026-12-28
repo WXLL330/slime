@@ -100,8 +100,8 @@ ROLLOUT_ARGS=(
    --apply-chat-template
    --apply-chat-template-kwargs '{"enable_thinking":false}'
    --rollout-shuffle
-   # crossthink_reward.py lives in DATA_DIR, which is put on PYTHONPATH below
-   --custom-rm-path crossthink_reward.reward_func
+   # rule-based reward for the CrossThink mini set: math or multiple choice, truncated -> 0
+   --custom-rm-path slime.rollout.rm_hub.crossthink_reward.reward_func
    --num-rollout "${NUM_ROLLOUT}"
    --rollout-batch-size "${ROLLOUT_BATCH_SIZE}"
    # dynamic sampling: drop groups whose samples are all right or all wrong, keep sampling until
