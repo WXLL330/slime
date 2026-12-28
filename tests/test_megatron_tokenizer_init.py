@@ -41,6 +41,7 @@ def load_init(cache_dir, build_tokenizer):
 def args(tokenizer_type="HuggingFaceTokenizer"):
     return types.SimpleNamespace(
         enable_experimental=False,
+        fp8=False,
         rank=1,
         seed=1234,
         data_parallel_random_init=False,
