@@ -1,0 +1,2 @@
+# Re-quantize weights per call instead of retaining all layers' quantized copies.
+disable_parameter_transpose_cache: true
