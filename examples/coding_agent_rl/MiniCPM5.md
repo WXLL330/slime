@@ -5,16 +5,14 @@ and one two-GPU SGLang engine (TP2). Two GPUs remain free. The 32K rollout
 limit leaves the checkpoint's 524288-position model configuration intact.
 
 Use the cluster's Slime-patched SGLang 0.5.15.post1 (0b3bb0cbe),
-Megatron-LM (1dcf0dafa) and E2B 2.67.1. The SGLang patch is manual.
-From the Slime root, copy the Python package outside both repositories.
+Megatron-LM (1dcf0dafa) and E2B 2.67.1. See the [validation checklist](MiniCPM5-validation.md).
+From the Slime root, create a private copy of the installed Python package.
+The helper accepts a base with the native MiniCPM5 patch already installed
+and rejects the earlier GLM subclass.
 
 ```bash
-runtime=$(mktemp -d)
-mkdir "$runtime/python"
-cp -a /sgl-workspace/sglang/python/sglang "$runtime/python/"
-patch_file="$PWD/docker/patch/v0.5.15.post1/sglang-minicpm5.patch"
-(cd "$runtime" && git apply --check "$patch_file" && git apply "$patch_file")
-export SGLANG_PYTHON_DIR="$runtime/python"
+SGLANG_PYTHON_DIR=$(bash examples/coding_agent_rl/prepare_minicpm5_runtime.sh bf16)
+export SGLANG_PYTHON_DIR
 ```
 
 Export E2B_API_URL, E2B_SANDBOX_URL and E2B_API_KEY through the platform.
@@ -77,29 +75,17 @@ and uses the Ray object store. The context limit is 147,456 tokens including
 the response. Each generation can use up to 65,536 new tokens within that limit. Checkpoint saving is off by default. Pass --save and --save-interval
 to save weights. The launcher uses --no-save-optim.
 
-## Fully asynchronous MXFP8 W8A8 on eight SM120 GPUs
+## MXFP8 W8A8 on eight SM120 GPUs
 
-Use the same E2B environment and private SGLang 0.5.15.post1 copy as above.
-The runtime must include both the MiniCPM5 and SM120 patches. Apply the
-audit patch only to the private copy used for this run. From the Slime root:
+Use the same E2B environment and Slime-patched SGLang 0.5.15.post1 base.
+The helper applies the native model, SM120 MoE, paused weight postprocessing
+and audit patches to a private copy. The default Docker build targets a
+different SGLang version. Use the pinned environment above for these tests.
 
 ```bash
 root=$PWD
-runtime=$(dirname "$SGLANG_PYTHON_DIR")
-sm120="$root/docker/patch/latest/sglang-sm120-mxfp8.patch"
-audit="$root/examples/coding_agent_rl/minicpm5-mxfp8-audit.patch"
-(
-    set -e
-    cd "$runtime"
-    if ! git apply --reverse --check "$sm120" 2>/dev/null; then
-        git apply "$sm120"
-    fi
-    lock_patch="$root/docker/patch/latest/sglang-paused-post-process.patch"
-    if ! git apply --reverse --check "$lock_patch" 2>/dev/null; then
-        git apply "$lock_patch"
-    fi
-    git apply "$audit"
-)
+SGLANG_PYTHON_DIR=$(bash examples/coding_agent_rl/prepare_minicpm5_runtime.sh mxfp8)
+export SGLANG_PYTHON_DIR
 export LOAD_CHECKPOINT=/workspace/hf_models/MiniCPM5-15B-A2.5B
 export HF_CHECKPOINT=$LOAD_CHECKPOINT-MXFP8
 # Convert once, before the first launch.
@@ -109,7 +95,16 @@ export RUN_ROOT="$root/output/minicpm5-mxfp8-$(date -u +%Y%m%d-%H%M%S)"
 bash examples/coding_agent_rl/run_minicpm5_15b_mxfp8_fully_async_8gpu.sh
 ```
 
-The separate launcher reuses the BF16 launcher for the cluster and agent setup.
+For colocate, use the same prepared runtime and checkpoints. Set a fresh
+run directory for each invocation. On eight GPUs the same eight ranks
+alternate between training and four TP2 rollout engines.
+
+```bash
+export RUN_ROOT="$PWD/output/minicpm5-colocate-mxfp8-$(date -u +%Y%m%d-%H%M%S)"
+COLOCATE=1 bash examples/coding_agent_rl/run_minicpm5_15b_mxfp8_fully_async_8gpu.sh
+```
+
+The default disaggregated launcher reuses the BF16 launcher for the cluster and agent setup.
 The defaults are three optimizer steps, four prompts per step and eight samples
 per prompt. It excludes task 000818 before shuffling or prefetching and writes
 the filtered dataset to the run directory. Tracking and checkpoint saves default
