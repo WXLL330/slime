@@ -6,6 +6,7 @@ limit leaves the checkpoint's 524288-position model configuration intact.
 
 Use the cluster's Slime-patched SGLang 0.5.15.post1 (0b3bb0cbe),
 Megatron-LM (1dcf0dafa) and E2B 2.67.1. See the [validation checklist](MiniCPM5-validation.md).
+If starting with unpatched sources, follow the [pinned patch instructions](../../docker/patch/v0.5.15.post1-sm120/README.md) first.
 From the Slime root, create a private copy of the installed Python package.
 The helper accepts a base with the native MiniCPM5 patch already installed
 and rejects the earlier GLM subclass.

@@ -8,9 +8,9 @@ mkdir -p "$RUN_ROOT"
 RUN_ROOT=$(realpath "$RUN_ROOT")
 export SLIME_MXFP8_AUDIT="$RUN_ROOT/precision"
 mkdir "$SLIME_MXFP8_AUDIT"
-patches="$here/../../docker/patch"
-for fix in "$patches/v0.5.15.post1/sglang-minicpm5.patch" "$patches/latest/sglang-sm120-mxfp8.patch" \
-    "$patches/latest/sglang-paused-post-process.patch" "$here/minicpm5-mxfp8-audit.patch"; do
+patches="$here/../../docker/patch/v0.5.15.post1-sm120"
+for fix in "$patches/sglang-minicpm5.patch" "$patches/sglang-sm120-mxfp8.patch" \
+    "$patches/sglang-paused-post-process.patch" "$here/minicpm5-mxfp8-audit.patch"; do
     if ! git -C "${SGLANG_PYTHON_DIR:?}/.." apply --reverse --check "$fix"; then
         echo "Apply $fix to the private SGLang runtime before launching" >&2
         exit 1

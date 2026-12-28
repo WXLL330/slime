@@ -4,6 +4,9 @@
 
 ## 分支和运行时
 
+- [x] [独立补丁包](../../docker/patch/v0.5.15.post1-sm120/README.md) 在 Slime 仓库外验证。干净基线首次应用修改 SGLang 80 个文件和 Megatron 21 个文件，重复执行无改动。与本机对比，仅多出预期的暂停后处理修复。
+- [x] 验证 --check、错误版本、已有部分补丁、同名未跟踪文件和第二个仓库冲突。预检冲突时不改写第一个仓库，保留无关暂存修改。
+
 - [x] 合并低精度分支至 f06af3b2，合并提交 308f4b44。包含 CrossThink 奖励和 Qwen3.5 MXFP8 代码。
 - [x] 原生 MiniCPM5 补丁与 exp 工作区 SHA256 一致，提交 29361434。使用 SGLang 0.5.15.post1 基线 0b3bb0cbe3。
 - [x] 在干净源码依次应用 Slime、top-p、HiCache、pull weights、deterministic、SM120、暂停后处理、原生模型和审计补丁，并反向检查后四项。

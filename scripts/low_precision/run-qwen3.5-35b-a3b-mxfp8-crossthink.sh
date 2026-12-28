@@ -18,7 +18,7 @@
 # training and rollout quantize identically; TRAIN_MXFP8=0 trains in BF16.
 #
 # On SM120 (RTX PRO 6000 / RTX 50):
-#   - SGLang needs docker/patch/latest/sglang-sm120-mxfp8.patch (grouped MXFP8 MoE kernel in the
+#   - SGLang needs docker/patch/v0.5.15.post1-sm120/sglang-sm120-mxfp8.patch (grouped MXFP8 MoE kernel in the
 #     Triton MoE runner).
 #   - slime patches TE at startup so its MXFP8 backward GEMMs run on SM120
 #     (slime/backends/megatron_utils/sm120_mxfp8.py).
