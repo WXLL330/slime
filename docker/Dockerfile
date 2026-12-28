@@ -145,9 +145,13 @@ RUN cd Megatron-LM && \
 # Custom base images can opt out of the SGLang patch stack.
 ARG ENABLE_SGLANG_PATCH=1
 COPY docker/patch/${PATCH_VERSION}/sglang*.patch /sgl-workspace/sglang/
-RUN if [ "$ENABLE_SGLANG_PATCH" = "1" ]; then \
+RUN --mount=type=bind,source=docker/patch/latest,target=/tmp/slime-latest \
+  if [ "$ENABLE_SGLANG_PATCH" = "1" ]; then \
   cd /sgl-workspace/sglang && \
-  for patch in sglang.patch sglang-top_p.patch sglang-release_hicache.patch sglang-pull_weights.patch sglang-deterministic.patch sglang-sm120-mxfp8.patch sglang-paused-post-process.patch; do \
+  if [ "$PATCH_VERSION" = "v0.5.15.post1" ]; then \
+    cp /tmp/slime-latest/sglang-sm120-mxfp8.patch /tmp/slime-latest/sglang-paused-post-process.patch . || exit 1; \
+  fi && \
+  for patch in sglang.patch sglang-top_p.patch sglang-release_hicache.patch sglang-pull_weights.patch sglang-deterministic.patch sglang-sm120-mxfp8.patch sglang-paused-post-process.patch sglang-minicpm5.patch; do \
     if [ ! -f "$patch" ]; then \
       if [ "$patch" = "sglang.patch" ]; then \
         echo "Required patch is missing: $patch" >&2; \

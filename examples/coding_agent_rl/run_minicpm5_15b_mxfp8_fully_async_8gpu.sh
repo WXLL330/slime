@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Disaggregated 4+4 GPU MiniCPM5 GRPO. See MiniCPM5.md for the patched runtime.
+# MiniCPM5 GRPO, disaggregated by default or colocated with COLOCATE=1. See MiniCPM5.md for the patched runtime.
 set -euo pipefail
 umask 077
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -8,8 +8,10 @@ mkdir -p "$RUN_ROOT"
 RUN_ROOT=$(realpath "$RUN_ROOT")
 export SLIME_MXFP8_AUDIT="$RUN_ROOT/precision"
 mkdir "$SLIME_MXFP8_AUDIT"
-for fix in "$here/../../docker/patch/latest/sglang-paused-post-process.patch" "$here/minicpm5-mxfp8-audit.patch"; do
-    if ! patch -d "${SGLANG_PYTHON_DIR:?}/.." -s --force -p1 -R --dry-run < "$fix"; then
+patches="$here/../../docker/patch"
+for fix in "$patches/v0.5.15.post1/sglang-minicpm5.patch" "$patches/latest/sglang-sm120-mxfp8.patch" \
+    "$patches/latest/sglang-paused-post-process.patch" "$here/minicpm5-mxfp8-audit.patch"; do
+    if ! git -C "${SGLANG_PYTHON_DIR:?}/.." apply --reverse --check "$fix"; then
         echo "Apply $fix to the private SGLang runtime before launching" >&2
         exit 1
     fi
@@ -40,7 +42,11 @@ Path(os.environ["PROMPT_DATA"]).write_text("\n".join(kept) + "\n")
 print(f"Training tasks: {len(kept)} of {len(lines)} after excluding 000818")
 PY
 # Ray allocates half this budget to the manager. Allow its 30s drain plus sandbox cleanup.
-bash "$here/run_minicpm5_15b_fully_async_8gpu.sh" \
+launcher="$here/run_minicpm5_15b_fully_async_8gpu.sh"
+if [[ ${COLOCATE:-0} == 1 ]]; then
+    launcher="$here/run_minicpm5_15b_colocate_8gpu.sh"
+fi
+bash "$launcher" \
     --rollout-cleanup-timeout 120 \
     --bf16 --transformer-impl transformer_engine --fp8-format e4m3 --fp8-recipe mxfp8 \
     --custom-config-path "$here/configs/minicpm5_15b_mxfp8.yaml" \

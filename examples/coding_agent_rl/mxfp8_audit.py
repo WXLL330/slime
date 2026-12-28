@@ -59,8 +59,13 @@ def verify(directory):
         if missing := required - seen:
             raise ValueError(f"{path}: no MXFP8 evidence for {missing}")
         workers[role] += 1
-    if workers != {"train": 4, "rollout": 4}:
-        raise ValueError(f"Expected four trainer and four rollout processes, found {workers}")
+    if os.environ.get("COLOCATE") == "1":
+        train = rollout = int(os.environ.get("GPUS_PER_NODE", 8))
+    else:
+        train = int(os.environ.get("ACTOR_GPUS_PER_NODE", 4))
+        rollout = int(os.environ.get("ROLLOUT_NUM_GPUS", 4))
+    if workers != {"train": train, "rollout": rollout}:
+        raise ValueError(f"Expected {train} trainer and {rollout} rollout processes, found {workers}")
     print(f"Verified MXFP8 W8A8 dense and MoE GEMM samples: {workers}")
 
 
